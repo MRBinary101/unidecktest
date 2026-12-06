@@ -1,3 +1,32 @@
+//
+// ==================================================
+// Unideck Enterprise Hub-and-Spoke Network
+// ==================================================
+//
+// Version: 1.0.0
+// Author: Azure
+// Created: 06-Dec-2026
+//
+// Purpose:
+// Deploy a Hub-and-Spoke Azure Networking Architecture
+//
+// VNets:
+//   - Management VNet : 10.0.0.0/16
+//   - AVD VNet        : 10.1.0.0/16
+//   - Identity VNet   : 10.2.0.0/16
+//   - Dev/Test VNet   : 10.3.0.0/16
+//
+// Change History
+// --------------------------------------------------
+// Version | Date        | Description
+// --------------------------------------------------
+// 1.0.0   | 06-Dec-2026 | Initial deployment
+// --------------------------------------------------
+//
+// Building | Secure | Scalable | Solutions
+//
+// ==================================================
+
 targetScope = 'resourceGroup'
 
 @description('Azure Region')
