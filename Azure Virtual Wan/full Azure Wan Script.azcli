@@ -1,0 +1,252 @@
+#!/bin/bash
+
+# =====================================================
+# VARIABLES
+# =====================================================
+
+RG="rg-vwan-prod"
+LOCATION="uksouth"
+
+VWAN="vwan-prod"
+VHUB="hub-uksouth"
+
+VPNGW="vpn-gateway-uks"
+P2SPOOL="172.16.100.0/24"
+
+FWNAME="azfw-uks"
+
+LAW="law-network-uks"
+
+PRODVNET="vnet-prod"
+AVDVNET="vnet-avd"
+MGMTVNET="vnet-mgmt"
+
+# =====================================================
+# RESOURCE GROUP
+# =====================================================
+
+az group create \
+    --name $RG \
+    --location $LOCATION
+
+# =====================================================
+# LOG ANALYTICS
+# =====================================================
+
+az monitor log-analytics workspace create \
+    --resource-group $RG \
+    --workspace-name $LAW \
+    --location $LOCATION
+
+LAW_ID=$(az monitor log-analytics workspace show \
+    --resource-group $RG \
+    --workspace-name $LAW \
+    --query id \
+    -o tsv)
+
+# =====================================================
+# VIRTUAL WAN
+# =====================================================
+
+az network vwan create \
+    --resource-group $RG \
+    --name $VWAN \
+    --location $LOCATION \
+    --type Standard
+
+# =====================================================
+# VIRTUAL HUB
+# =====================================================
+
+az network vhub create \
+    --resource-group $RG \
+    --name $VHUB \
+    --address-prefix 10.10.0.0/24 \
+    --vwan $VWAN \
+    --location $LOCATION
+
+# =====================================================
+# VNETS
+# =====================================================
+
+az network vnet create \
+    --resource-group $RG \
+    --name $PRODVNET \
+    --location $LOCATION \
+    --address-prefixes 10.1.0.0/16 \
+    --subnet-name app-subnet \
+    --subnet-prefix 10.1.1.0/24
+
+az network vnet create \
+    --resource-group $RG \
+    --name $AVDVNET \
+    --location $LOCATION \
+    --address-prefixes 10.2.0.0/16 \
+    --subnet-name sessionhosts \
+    --subnet-prefix 10.2.1.0/24
+
+az network vnet create \
+    --resource-group $RG \
+    --name $MGMTVNET \
+    --location $LOCATION \
+    --address-prefixes 10.3.0.0/16 \
+    --subnet-name management \
+    --subnet-prefix 10.3.1.0/24
+
+# =====================================================
+# GET VNET IDS
+# =====================================================
+
+PROD_ID=$(az network vnet show \
+    -g $RG \
+    -n $PRODVNET \
+    --query id -o tsv)
+
+AVD_ID=$(az network vnet show \
+    -g $RG \
+    -n $AVDVNET \
+    --query id -o tsv)
+
+MGMT_ID=$(az network vnet show \
+    -g $RG \
+    -n $MGMTVNET \
+    --query id -o tsv)
+
+# =====================================================
+# HUB CONNECTIONS
+# =====================================================
+
+az network vhub connection create \
+    --resource-group $RG \
+    --vhub-name $VHUB \
+    --name prod-connection \
+    --remote-vnet $PROD_ID
+
+az network vhub connection create \
+    --resource-group $RG \
+    --vhub-name $VHUB \
+    --name avd-connection \
+    --remote-vnet $AVD_ID
+
+az network vhub connection create \
+    --resource-group $RG \
+    --vhub-name $VHUB \
+    --name mgmt-connection \
+    --remote-vnet $MGMT_ID
+
+# =====================================================
+# S2S VPN GATEWAY
+# =====================================================
+
+az network vpn-gateway create \
+    --resource-group $RG \
+    --name $VPNGW \
+    --location $LOCATION \
+    --vhub $VHUB \
+    --scale-unit 2
+
+# =====================================================
+# P2S VPN GATEWAY
+# =====================================================
+
+az network vhub update \
+    --resource-group $RG \
+    --name $VHUB \
+    --address-prefix 10.10.0.0/24
+
+# =====================================================
+# AZURE FIREWALL PREMIUM
+# =====================================================
+
+az network firewall create \
+    --resource-group $RG \
+    --name $FWNAME \
+    --location $LOCATION \
+    --sku AZFW_Hub \
+    --tier Premium \
+    --vhub $VHUB
+
+# =====================================================
+# FIREWALL ID
+# =====================================================
+
+FW_ID=$(az network firewall show \
+    --resource-group $RG \
+    --name $FWNAME \
+    --query id \
+    -o tsv)
+
+# =====================================================
+# ROUTING INTENT
+# =====================================================
+
+az network vhub routing-intent create \
+    --resource-group $RG \
+    --hub-name $VHUB \
+    --name routing-intent \
+    --routing-policy-name PrivateTrafficPolicy \
+    --destinations PrivateTraffic \
+    --next-hop $FW_ID
+
+# =====================================================
+# VPN SITE 1
+# =====================================================
+
+az network vpn-site create \
+    --resource-group $RG \
+    --name branch-office01 \
+    --location $LOCATION \
+    --ip-address 203.0.113.10 \
+    --address-prefixes 192.168.1.0/24
+
+az network vpn-connection create \
+    --resource-group $RG \
+    --gateway-name $VPNGW \
+    --name branch-office01-connection \
+    --remote-vpn-site branch-office01
+
+# =====================================================
+# VPN SITE 2
+# =====================================================
+
+az network vpn-site create \
+    --resource-group $RG \
+    --name branch-office02 \
+    --location $LOCATION \
+    --ip-address 203.0.113.20 \
+    --address-prefixes 192.168.2.0/24
+
+az network vpn-connection create \
+    --resource-group $RG \
+    --gateway-name $VPNGW \
+    --name branch-office02-connection \
+    --remote-vpn-site branch-office02
+
+# =====================================================
+# ACTION GROUP
+# =====================================================
+
+az monitor action-group create \
+    --resource-group $RG \
+    --name NetworkOps \
+    --short-name NetOps
+
+# =====================================================
+# VPN ALERT
+# =====================================================
+
+az monitor metrics alert create \
+    --name VPNGatewayHealth \
+    --resource-group $RG \
+    --scopes $(az network vpn-gateway show \
+        --resource-group $RG \
+        --name $VPNGW \
+        --query id -o tsv) \
+    --condition "avg TunnelIngressBytes > 1" \
+    --description "VPN Gateway Monitoring"
+
+# =====================================================
+# DEPLOYMENT COMPLETE
+# =====================================================
+
+echo "Deployment Complete"
