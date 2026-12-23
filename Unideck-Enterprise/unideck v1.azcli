@@ -1,0 +1,566 @@
+#!/bin/bash
+
+# ==========================================================
+# UNIDECK-ENTERPRISE.COM
+# Azure Hub and Spoke Network Deployment
+#
+# Architecture:
+#   Management VNet : 10.0.0.0/16
+#   AVD VNet        : 10.1.0.0/16
+#   Identity VNet   : 10.2.0.0/16
+#   Dev/Test VNet   : 10.3.0.0/16
+#
+# Includes:
+# - Hub and Spoke VNets
+# - Subnets
+# - Network Security Groups
+# - Application Security Groups
+# - Bastion Security Rules
+# - DevTest Network Isolation
+# - VNet Peering
+# - Deployment Verification
+#
+# Change History
+# --------------------------------------------------
+# Version | Date        | Author | Description
+# --------------------------------------------------
+# 1.0     | 06-Dec-2026 | Azure  | Initial build
+#
+#
+#
+#
+#
+#
+# --------------------------------------------------
+#===================================================
+# Building | Secure | Scalable | Solutions
+# ==================================================
+# ==========================================================
+
+set -euo pipefail
+
+# ==========================================================
+# 1. CONFIGURATION
+# ==========================================================
+
+RESOURCE_GROUP="RG-Unideck-Network"
+LOCATION="uksouth"
+
+HUB="VNET-Hub"
+AVD="VNET-AVD"
+MGMT="VNET-Management"
+DEVTEST="VNET-DevTest"
+
+BASTION_NSG="NSG-Bastion"
+SHARED_NSG="NSG-SharedServices"
+AVD_NSG="NSG-AVD"
+IDENTITY_NSG="NSG-Identity"
+TEST_NSG="NSG-Test"
+
+AVD_ASG="ASG-AVD"
+MGMT_ASG="ASG-Management"
+
+echo "=================================================="
+echo " Starting Unideck Enterprise Azure Deployment"
+echo "=================================================="
+
+# ==========================================================
+# 3. RESOURCE GROUP
+# ==========================================================
+
+echo "Creating Resource Group..."
+
+az group create \
+  --name "$RESOURCE_GROUP" \
+  --location "$LOCATION" \
+  --output none
+
+# ==========================================================
+# 4. HUB VNET
+# ==========================================================
+
+echo "Creating Hub VNet..."
+
+if ! az network vnet show \
+  -g "$RESOURCE_GROUP" \
+  -n "$HUB" &>/dev/null; then
+
+    az network vnet create \
+      -g "$RESOURCE_GROUP" \
+      -n "$HUB" \
+      -l "$LOCATION" \
+      --address-prefixes 10.0.0.0/16 \
+      --output none
+fi
+
+# HUB SUBNETS
+
+create_subnet() {
+
+    local VNET="$1"
+    local SUBNET="$2"
+    local PREFIX="$3"
+
+    if ! az network vnet subnet show \
+      -g "$RESOURCE_GROUP" \
+      --vnet-name "$VNET" \
+      -n "$SUBNET" &>/dev/null; then
+
+        az network vnet subnet create \
+          -g "$RESOURCE_GROUP" \
+          --vnet-name "$VNET" \
+          -n "$SUBNET" \
+          --address-prefixes "$PREFIX" \
+          --output none
+    fi
+}
+
+create_subnet "$HUB" AzureFirewallSubnet 10.0.0.0/26
+
+create_subnet "$HUB" AzureBastionSubnet 10.0.0.64/26
+
+create_subnet "$HUB" GatewaySubnet 10.0.0.128/27
+
+create_subnet "$HUB" SharedServicesSubnet 10.0.1.0/24
+
+# ==========================================================
+# 5. AVD VNET
+# ==========================================================
+
+echo "Creating AVD VNet..."
+
+if ! az network vnet show \
+  -g "$RESOURCE_GROUP" \
+  -n "$AVD" &>/dev/null; then
+
+    az network vnet create \
+      -g "$RESOURCE_GROUP" \
+      -n "$AVD" \
+      -l "$LOCATION" \
+      --address-prefixes 10.1.0.0/16 \
+      --output none
+fi
+
+create_subnet "$AVD" AVD-Machines-Subnet 10.1.0.0/24
+
+# ==========================================================
+# 6. MANAGEMENT VNET
+# ==========================================================
+
+echo "Creating Management VNet..."
+
+if ! az network vnet show \
+  -g "$RESOURCE_GROUP" \
+  -n "$MGMT" &>/dev/null; then
+
+    az network vnet create \
+      -g "$RESOURCE_GROUP" \
+      -n "$MGMT" \
+      -l "$LOCATION" \
+      --address-prefixes 10.2.0.0/16 \
+      --output none
+fi
+
+create_subnet "$MGMT" Identity-Subnet 10.2.0.0/24
+
+# ==========================================================
+# 7. DEVTEST VNET
+# ==========================================================
+
+echo "Creating DevTest VNet..."
+
+if ! az network vnet show \
+  -g "$RESOURCE_GROUP" \
+  -n "$DEVTEST" &>/dev/null; then
+
+    az network vnet create \
+      -g "$RESOURCE_GROUP" \
+      -n "$DEVTEST" \
+      -l "$LOCATION" \
+      --address-prefixes 10.3.0.0/16 \
+      --output none
+fi
+
+create_subnet "$DEVTEST" Test-Subnet 10.3.0.0/24
+
+# ==========================================================
+# 8. CREATE NETWORK SECURITY GROUPS
+# ==========================================================
+
+echo "Creating Network Security Groups..."
+
+create_nsg() {
+
+    local NSG="$1"
+
+    if ! az network nsg show \
+      -g "$RESOURCE_GROUP" \
+      -n "$NSG" &>/dev/null; then
+
+        az network nsg create \
+          -g "$RESOURCE_GROUP" \
+          -n "$NSG" \
+          -l "$LOCATION" \
+          --output none
+    fi
+}
+
+create_nsg "$BASTION_NSG"
+create_nsg "$SHARED_NSG"
+create_nsg "$AVD_NSG"
+create_nsg "$IDENTITY_NSG"
+create_nsg "$TEST_NSG"
+
+# ==========================================================
+# 9. CREATE APPLICATION SECURITY GROUPS
+# ==========================================================
+
+echo "Creating Application Security Groups..."
+
+create_asg() {
+
+    local ASG="$1"
+
+    if ! az network asg show \
+      -g "$RESOURCE_GROUP" \
+      -n "$ASG" &>/dev/null; then
+
+        az network asg create \
+          -g "$RESOURCE_GROUP" \
+          -n "$ASG" \
+          -l "$LOCATION" \
+          --output none
+    fi
+}
+
+create_asg "$AVD_ASG"
+create_asg "$MGMT_ASG"
+
+# ==========================================================
+# 10. NSG RULE CREATION FUNCTION
+# ==========================================================
+
+create_nsg_rule() {
+
+    local NSG="$1"
+    local RULE="$2"
+
+    shift 2
+
+    if ! az network nsg rule show \
+      -g "$RESOURCE_GROUP" \
+      --nsg-name "$NSG" \
+      -n "$RULE" &>/dev/null; then
+
+        az network nsg rule create \
+          -g "$RESOURCE_GROUP" \
+          --nsg-name "$NSG" \
+          -n "$RULE" \
+          "$@" \
+          --output none
+    else
+        echo "Rule already exists: $RULE"
+    fi
+}
+
+# ==========================================================
+# 11. BASTION NSG INBOUND RULES
+# ==========================================================
+
+echo "Configuring Bastion inbound rules..."
+
+create_nsg_rule "$BASTION_NSG" AllowHttpsInbound \
+  --priority 100 \
+  --direction Inbound \
+  --access Allow \
+  --protocol Tcp \
+  --source-address-prefixes Internet \
+  --destination-address-prefixes '*' \
+  --destination-port-ranges 443
+
+create_nsg_rule "$BASTION_NSG" AllowGatewayManagerInbound \
+  --priority 110 \
+  --direction Inbound \
+  --access Allow \
+  --protocol Tcp \
+  --source-address-prefixes GatewayManager \
+  --destination-address-prefixes '*' \
+  --destination-port-ranges 443
+
+create_nsg_rule "$BASTION_NSG" AllowAzureLoadBalancerInbound \
+  --priority 120 \
+  --direction Inbound \
+  --access Allow \
+  --protocol '*' \
+  --source-address-prefixes AzureLoadBalancer \
+  --destination-address-prefixes '*' \
+  --destination-port-ranges '*'
+
+create_nsg_rule "$BASTION_NSG" AllowBastionCommunicationInbound \
+  --priority 130 \
+  --direction Inbound \
+  --access Allow \
+  --protocol Tcp \
+  --source-address-prefixes VirtualNetwork \
+  --destination-address-prefixes VirtualNetwork \
+  --destination-port-ranges 8080 5701
+
+# ==========================================================
+# 12. BASTION NSG OUTBOUND RULES
+# ==========================================================
+
+echo "Configuring Bastion outbound rules..."
+
+create_nsg_rule "$BASTION_NSG" AllowSshRdpOutbound \
+  --priority 100 \
+  --direction Outbound \
+  --access Allow \
+  --protocol '*' \
+  --source-address-prefixes '*' \
+  --destination-address-prefixes VirtualNetwork \
+  --destination-port-ranges 22 3389
+
+create_nsg_rule "$BASTION_NSG" AllowAzureCloudOutbound \
+  --priority 110 \
+  --direction Outbound \
+  --access Allow \
+  --protocol Tcp \
+  --source-address-prefixes '*' \
+  --destination-address-prefixes AzureCloud \
+  --destination-port-ranges 443
+
+create_nsg_rule "$BASTION_NSG" AllowBastionCommunicationOutbound \
+  --priority 120 \
+  --direction Outbound \
+  --access Allow \
+  --protocol Tcp \
+  --source-address-prefixes VirtualNetwork \
+  --destination-address-prefixes VirtualNetwork \
+  --destination-port-ranges 8080 5701
+
+create_nsg_rule "$BASTION_NSG" AllowGetSessionInformation \
+  --priority 130 \
+  --direction Outbound \
+  --access Allow \
+  --protocol Tcp \
+  --source-address-prefixes '*' \
+  --destination-address-prefixes Internet \
+  --destination-port-ranges 80
+
+# ==========================================================
+# 13. DEVTEST NETWORK ISOLATION
+# ==========================================================
+
+echo "Configuring DevTest isolation..."
+
+# INBOUND DENY RULES
+
+# Block AVD -> DevTest
+
+create_nsg_rule "$TEST_NSG" Deny-AVD-Inbound \
+  --priority 100 \
+  --direction Inbound \
+  --access Deny \
+  --protocol '*' \
+  --source-address-prefixes 10.1.0.0/16 \
+  --destination-address-prefixes '*' \
+  --destination-port-ranges '*'
+
+# Block Management -> DevTest
+
+create_nsg_rule "$TEST_NSG" Deny-Management-Inbound \
+  --priority 110 \
+  --direction Inbound \
+  --access Deny \
+  --protocol '*' \
+  --source-address-prefixes 10.2.0.0/16 \
+  --destination-address-prefixes '*' \
+  --destination-port-ranges '*'
+
+# OUTBOUND DENY RULES
+
+# Block DevTest -> AVD
+
+create_nsg_rule "$TEST_NSG" Deny-AVD-Outbound \
+  --priority 120 \
+  --direction Outbound \
+  --access Deny \
+  --protocol '*' \
+  --source-address-prefixes '*' \
+  --destination-address-prefixes 10.1.0.0/16 \
+  --destination-port-ranges '*'
+
+# Block DevTest -> Management
+
+create_nsg_rule "$TEST_NSG" Deny-Management-Outbound \
+  --priority 130 \
+  --direction Outbound \
+  --access Deny \
+  --protocol '*' \
+  --source-address-prefixes '*' \
+  --destination-address-prefixes 10.2.0.0/16 \
+  --destination-port-ranges '*'
+
+# ==========================================================
+# 14. ASSOCIATE NSGs WITH SUBNETS
+# ==========================================================
+
+echo "Associating NSGs with subnets..."
+
+associate_nsg() {
+
+    local VNET="$1"
+    local SUBNET="$2"
+    local NSG="$3"
+
+    az network vnet subnet update \
+      -g "$RESOURCE_GROUP" \
+      --vnet-name "$VNET" \
+      -n "$SUBNET" \
+      --network-security-group "$NSG" \
+      --output none
+}
+
+# Hub - Bastion
+
+associate_nsg "$HUB" AzureBastionSubnet "$BASTION_NSG"
+
+# Hub - Shared Services
+
+associate_nsg "$HUB" SharedServicesSubnet "$SHARED_NSG"
+
+# AVD
+
+associate_nsg "$AVD" AVD-Machines-Subnet "$AVD_NSG"
+
+# Management
+
+associate_nsg "$MGMT" Identity-Subnet "$IDENTITY_NSG"
+
+# DevTest
+
+associate_nsg "$DEVTEST" Test-Subnet "$TEST_NSG"
+
+# ==========================================================
+# 15. VNET PEERING
+# ==========================================================
+
+echo "Creating Hub and Spoke peerings..."
+
+HUB_ID=$(az network vnet show \
+  -g "$RESOURCE_GROUP" \
+  -n "$HUB" \
+  --query id -o tsv)
+
+AVD_ID=$(az network vnet show \
+  -g "$RESOURCE_GROUP" \
+  -n "$AVD" \
+  --query id -o tsv)
+
+MGMT_ID=$(az network vnet show \
+  -g "$RESOURCE_GROUP" \
+  -n "$MGMT" \
+  --query id -o tsv)
+
+DEVTEST_ID=$(az network vnet show \
+  -g "$RESOURCE_GROUP" \
+  -n "$DEVTEST" \
+  --query id -o tsv)
+
+create_peering() {
+
+    local VNET="$1"
+    local NAME="$2"
+    local REMOTE="$3"
+
+    if ! az network vnet peering show \
+      -g "$RESOURCE_GROUP" \
+      --vnet-name "$VNET" \
+      -n "$NAME" &>/dev/null; then
+
+        az network vnet peering create \
+          -g "$RESOURCE_GROUP" \
+          --vnet-name "$VNET" \
+          -n "$NAME" \
+          --remote-vnet "$REMOTE" \
+          --allow-vnet-access \
+          --allow-forwarded-traffic \
+          --output none
+    else
+        echo "Peering already exists: $NAME"
+    fi
+}
+
+# Hub <-> AVD
+
+create_peering "$HUB" Hub-to-AVD "$AVD_ID"
+create_peering "$AVD" AVD-to-Hub "$HUB_ID"
+
+# Hub <-> Management
+
+create_peering "$HUB" Hub-to-Management "$MGMT_ID"
+create_peering "$MGMT" Management-to-Hub "$HUB_ID"
+
+# Hub <-> DevTest
+
+create_peering "$HUB" Hub-to-DevTest "$DEVTEST_ID"
+create_peering "$DEVTEST" DevTest-to-Hub "$HUB_ID"
+
+# ==========================================================
+# 16. DEPLOYMENT SUMMARY
+# ==========================================================
+
+echo ""
+echo "=================================================="
+echo " UNIDECK ENTERPRISE DEPLOYMENT COMPLETE"
+echo "=================================================="
+
+echo ""
+echo "VIRTUAL NETWORKS"
+
+az network vnet list \
+  -g "$RESOURCE_GROUP" \
+  --output table
+
+echo ""
+echo "NETWORK SECURITY GROUPS"
+
+az network nsg list \
+  -g "$RESOURCE_GROUP" \
+  --output table
+
+echo ""
+echo "APPLICATION SECURITY GROUPS"
+
+az network asg list \
+  -g "$RESOURCE_GROUP" \
+  --output table
+
+echo ""
+echo "SUBNET AND NSG CONFIGURATION"
+
+az network vnet list \
+  -g "$RESOURCE_GROUP" \
+  --query "[].{VNet:name,Subnets:subnets[].{Name:name,Prefix:addressPrefix,NSG:networkSecurityGroup.id}}" \
+  --output json
+
+echo ""
+echo "DEVTEST ISOLATION RULES"
+
+az network nsg rule list \
+  -g "$RESOURCE_GROUP" \
+  --nsg-name "$TEST_NSG" \
+  --output table
+
+echo ""
+echo "VNET PEERING STATUS"
+
+az network vnet peering list \
+  -g "$RESOURCE_GROUP" \
+  --vnet-name "$HUB" \
+  --output table
+
+echo ""
+echo "=================================================="
+echo " UNIDECK AZURE NETWORK DEPLOYMENT FINISHED"
+echo "=================================================="
