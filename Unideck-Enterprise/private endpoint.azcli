@@ -1,0 +1,88 @@
+#!/bin/bash
+set -euo pipefail
+
+# ==========================================
+# UNIDECK ENTERPRISE
+# AZURE FILES PRIVATE ENDPOINT
+# ==========================================
+
+# Configuration
+RG="RG-Unideck-Network"
+VNET="VNET-Hub"
+SUBNET="SharedServicesSubnet"
+
+STORAGE="unideckenterprise01"
+PE_NAME="pe-unideck-files"
+
+DNS_ZONE="privatelink.file.core.windows.net"
+DNS_LINK="link-unideck-vnet"
+
+# ==========================================
+# STEP 1 - GET STORAGE ACCOUNT ID
+# ==========================================
+
+STORAGE_ID=$(az storage account show \
+  --name "$STORAGE" \
+  --query id \
+  --output tsv)
+
+# ==========================================
+# STEP 2 - GET SUBNET ID
+# ==========================================
+
+SUBNET_ID=$(az network vnet subnet show \
+  --resource-group "$RG" \
+  --vnet-name "$VNET" \
+  --name "$SUBNET" \
+  --query id \
+  --output tsv)
+
+# ==========================================
+# STEP 3 - CREATE PRIVATE ENDPOINT
+# ==========================================
+
+az network private-endpoint create \
+  --resource-group "$RG" \
+  --name "$PE_NAME" \
+  --subnet "$SUBNET_ID" \
+  --private-connection-resource-id "$STORAGE_ID" \
+  --group-id file \
+  --connection-name "conn-unideck-files"
+
+# ==========================================
+# STEP 4 - CREATE PRIVATE DNS ZONE
+# ==========================================
+
+az network private-dns zone create \
+  --resource-group "$RG" \
+  --name "$DNS_ZONE"
+
+# ==========================================
+# STEP 5 - LINK DNS ZONE TO VNET
+# ==========================================
+
+az network private-dns link vnet create \
+  --resource-group "$RG" \
+  --zone-name "$DNS_ZONE" \
+  --name "$DNS_LINK" \
+  --virtual-network "$VNET" \
+  --registration-enabled false
+
+# ==========================================
+# STEP 6 - CONFIGURE DNS ZONE GROUP
+# ==========================================
+
+DNS_ZONE_ID=$(az network private-dns zone show \
+  --resource-group "$RG" \
+  --name "$DNS_ZONE" \
+  --query id \
+  --output tsv)
+
+az network private-endpoint dns-zone-group create \
+  --resource-group "$RG" \
+  --endpoint-name "$PE_NAME" \
+  --name "files-dns-group" \
+  --private-dns-zone "$DNS_ZONE_ID" \
+  --zone-name "file"
+
+echo "Private Endpoint deployment completed!"

@@ -1,0 +1,108 @@
+#!/bin/bash
+set -euo pipefail
+
+# ==========================================
+# UNIDECK ENTERPRISE
+# AZURE STORAGE ACCOUNT DEPLOYMENT
+# ==========================================
+
+# Variables
+RESOURCE_GROUP="RG-Unideck-Network"
+LOCATION="uksouth"
+
+STORAGE_ACCOUNT="unideckenterprise01"
+FILE_SHARE="companyfiles"
+FOLDER="fslogixprofiles"
+
+echo "Starting Unideck Enterprise Storage Deployment..."
+
+# ==========================================
+# STEP 1: CREATE RESOURCE GROUP
+# ==========================================
+
+echo "Creating resource group..."
+
+az group create \
+  --name "$RESOURCE_GROUP" \
+  --location "$LOCATION" \
+  --output table
+
+# ==========================================
+# STEP 2: CREATE STORAGE ACCOUNT
+# ==========================================
+
+echo "Creating storage account..."
+
+az storage account create \
+  --name "$STORAGE_ACCOUNT" \
+  --resource-group "$RESOURCE_GROUP" \
+  --location "$LOCATION" \
+  --sku Standard_LRS \
+  --kind StorageV2 \
+  --min-tls-version TLS1_2 \
+  --https-only true \
+  --allow-blob-public-access false \
+  --output table
+
+# ==========================================
+# STEP 3: CREATE AZURE FILE SHARE
+# ==========================================
+
+echo "Creating companyfiles share..."
+
+az storage share-rm create \
+  --resource-group "$RESOURCE_GROUP" \
+  --storage-account "$STORAGE_ACCOUNT" \
+  --name "$FILE_SHARE" \
+  --quota 100 \
+  --enabled-protocols SMB \
+  --output table
+
+# ==========================================
+# STEP 4: GET STORAGE ACCOUNT KEY
+# ==========================================
+
+echo "Retrieving storage account key..."
+
+STORAGE_KEY=$(az storage account keys list \
+  --resource-group "$RESOURCE_GROUP" \
+  --account-name "$STORAGE_ACCOUNT" \
+  --query "[0].value" \
+  --output tsv)
+
+# ==========================================
+# STEP 5: CREATE FSLOGIX FOLDER
+# ==========================================
+
+echo "Creating fslogixprofiles folder..."
+
+az storage directory create \
+  --account-name "$STORAGE_ACCOUNT" \
+  --account-key "$STORAGE_KEY" \
+  --share-name "$FILE_SHARE" \
+  --name "$FOLDER" \
+  --output table
+
+# ==========================================
+# STEP 6: VERIFY DEPLOYMENT
+# ==========================================
+
+echo "Verifying FSLogix directory..."
+
+az storage directory exists \
+  --account-name "$STORAGE_ACCOUNT" \
+  --account-key "$STORAGE_KEY" \
+  --share-name "$FILE_SHARE" \
+  --name "$FOLDER" \
+  --output json
+
+echo "=========================================="
+echo "UNIDECK ENTERPRISE STORAGE DEPLOYED"
+echo "=========================================="
+echo "Storage Account: $STORAGE_ACCOUNT"
+echo "File Share:      $FILE_SHARE"
+echo "FSLogix Folder:  $FOLDER"
+echo "Region:          $LOCATION"
+echo "=========================================="
+
+unset STORAGE_KEY

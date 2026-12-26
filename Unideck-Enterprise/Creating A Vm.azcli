@@ -1,0 +1,307 @@
+#!/bin/bash
+
+set -euo pipefail
+
+# ==========================================
+# AZURE WINDOWS SERVER 2022 DEPLOYMENT
+#
+# VM-WIN2022  - General Windows Server
+# VM-MGT01    - Management Server
+# VM-FILE01   - File Server
+#
+# Existing VNets and subnets
+# No public IP addresses
+# No additional NSGs
+# No additional data disks
+# ==========================================
+
+
+# ==========================================
+# 1. CONFIGURATION
+# ==========================================
+
+RG="YOUR-RESOURCE-GROUP"
+
+LOCATION="uksouth"
+
+ADMIN_USER="azureadmin"
+
+IMAGE="MicrosoftWindowsServer:WindowsServer:2022-datacenter-g2:latest"
+
+
+# ==========================================
+# 2. EXISTING NETWORK CONFIGURATION
+# ==========================================
+
+# General Windows Server network
+
+WIN_VNET_RG="YOUR-RESOURCE-GROUP"
+WIN_VNET="YOUR-SPOKE1-VNET"
+WIN_SUBNET="YOUR-SUBNET"
+
+
+# Management Server network
+
+MGT_VNET_RG="YOUR-RESOURCE-GROUP"
+MGT_VNET="YOUR-MANAGEMENT-VNET"
+MGT_SUBNET="YOUR-MANAGEMENT-SUBNET"
+
+
+# File Server network
+
+FILE_VNET_RG="YOUR-RESOURCE-GROUP"
+FILE_VNET="YOUR-SPOKE2-VNET"
+FILE_SUBNET="YOUR-FILE-SUBNET"
+
+
+# ==========================================
+# 4. VERIFY RESOURCE GROUP
+# ==========================================
+
+echo "Checking resource group..."
+
+az group show \
+  --name "$RG" \
+  --output none
+
+echo "Resource group verified."
+
+
+# ==========================================
+# 5. RETRIEVE EXISTING SUBNET IDS
+# ==========================================
+
+echo "Retrieving existing subnet IDs..."
+
+get_subnet_id() {
+
+  az network vnet subnet show \
+    --resource-group "$1" \
+    --vnet-name "$2" \
+    --name "$3" \
+    --query id \
+    --output tsv
+
+}
+
+
+WIN_SUBNET_ID=$(get_subnet_id \
+  "$WIN_VNET_RG" \
+  "$WIN_VNET" \
+  "$WIN_SUBNET")
+
+
+MGT_SUBNET_ID=$(get_subnet_id \
+  "$MGT_VNET_RG" \
+  "$MGT_VNET" \
+  "$MGT_SUBNET")
+
+
+FILE_SUBNET_ID=$(get_subnet_id \
+  "$FILE_VNET_RG" \
+  "$FILE_VNET" \
+  "$FILE_SUBNET")
+
+
+echo "Subnet IDs retrieved successfully."
+
+
+# ==========================================
+# 6. VERIFY NETWORK REGIONS
+# ==========================================
+
+echo "Verifying VNet regions..."
+
+for SUBNET_ID in \
+  "$WIN_SUBNET_ID" \
+  "$MGT_SUBNET_ID" \
+  "$FILE_SUBNET_ID"
+
+do
+
+  VNET_ID="${SUBNET_ID%/subnets/*}"
+
+  VNET_LOCATION=$(az network vnet show \
+    --ids "$VNET_ID" \
+    --query location \
+    --output tsv)
+
+  if [[ "${VNET_LOCATION,,}" != "$LOCATION" ]]; then
+
+    echo "ERROR: VNet region does not match $LOCATION"
+
+    exit 1
+
+  fi
+
+done
+
+echo "All VNets are in the correct region."
+
+
+# ==========================================
+# 7. ADMINISTRATOR PASSWORD
+# ==========================================
+
+echo "Configure the administrator password."
+
+read -rsp "Enter administrator password: " ADMIN_PASSWORD
+
+echo
+
+read -rsp "Confirm administrator password: " CONFIRM_PASSWORD
+
+echo
+
+
+if [[ "$ADMIN_PASSWORD" != "$CONFIRM_PASSWORD" ]]; then
+
+  echo "ERROR: Passwords do not match."
+
+  exit 1
+
+fi
+
+
+echo "Administrator password confirmed."
+
+
+# ==========================================
+# 8. VM DEPLOYMENT FUNCTION
+# ==========================================
+
+create_vm() {
+
+  local VM_NAME="$1"
+
+  local VM_SIZE="$2"
+
+  local SUBNET_ID="$3"
+
+
+  echo "===================================="
+
+  echo "Deploying $VM_NAME"
+
+  echo "===================================="
+
+
+  az vm create \
+    --resource-group "$RG" \
+    --name "$VM_NAME" \
+    --location "$LOCATION" \
+    --image "$IMAGE" \
+    --size "$VM_SIZE" \
+    --admin-username "$ADMIN_USER" \
+    --admin-password "$ADMIN_PASSWORD" \
+    --subnet "$SUBNET_ID" \
+    --public-ip-address "" \
+    --nsg "" \
+    --storage-sku Standard_LRS \
+    --output table
+
+
+  echo "$VM_NAME deployment completed."
+
+}
+
+
+# ==========================================
+# 9. DEPLOY GENERAL WINDOWS SERVER
+# ==========================================
+
+create_vm \
+  "VM-WIN2022" \
+  "Standard_B2s" \
+  "$WIN_SUBNET_ID"
+
+
+# ==========================================
+# 10. DEPLOY MANAGEMENT SERVER
+# ==========================================
+
+create_vm \
+  "VM-MGT01" \
+  "Standard_B2s" \
+  "$MGT_SUBNET_ID"
+
+
+# ==========================================
+# 11. DEPLOY FILE SERVER
+# ==========================================
+
+create_vm \
+  "VM-FILE01" \
+  "Standard_B2ms" \
+  "$FILE_SUBNET_ID"
+
+
+# ==========================================
+# 12. REMOVE PASSWORD VARIABLES
+# ==========================================
+
+unset ADMIN_PASSWORD CONFIRM_PASSWORD
+
+
+# ==========================================
+# 13. INSTALL MANAGEMENT FEATURES
+# ==========================================
+
+echo "Installing Management Server features..."
+
+
+az vm run-command invoke \
+  --resource-group "$RG" \
+  --name "VM-MGT01" \
+  --command-id RunPowerShellScript \
+  --scripts \
+  'Install-WindowsFeature RSAT-AD-Tools,RSAT-DNS-Server -IncludeManagementTools' \
+  --output table
+
+
+echo "Management Server features installed."
+
+
+# ==========================================
+# 14. INSTALL FILE SERVER ROLE
+# ==========================================
+
+echo "Installing File Server role..."
+
+
+az vm run-command invoke \
+  --resource-group "$RG" \
+  --name "VM-FILE01" \
+  --command-id RunPowerShellScript \
+  --scripts \
+  'Install-WindowsFeature FS-FileServer -IncludeManagementTools' \
+  --output table
+
+
+echo "File Server role installed."
+
+
+# ==========================================
+# 15. VERIFY DEPLOYMENT
+# ==========================================
+
+echo "===================================="
+
+echo "DEPLOYMENT SUMMARY"
+
+echo "===================================="
+
+
+az vm list \
+  --resource-group "$RG" \
+  --show-details \
+  --query \
+  "[?name=='VM-WIN2022' || name=='VM-MGT01' || name=='VM-FILE01'].{Name:name,Status:powerState,PrivateIP:privateIps}" \
+  --output table
+
+
+echo "===================================="
+
+echo "ALL DEPLOYMENT COMMANDS COMPLETED"
+
+echo "===================================="
